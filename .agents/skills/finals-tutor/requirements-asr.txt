@@ -1,0 +1,4 @@
+# Verified together on Windows (CPU). PyAV 19 removed metadata_errors, which
+# faster-whisper 1.2.1 passes when opening an audio stream.
+faster-whisper==1.2.1
+av==18.1.1

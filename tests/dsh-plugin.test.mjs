@@ -1,0 +1,55 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const sourceRoot = fileURLToPath(new URL("../", import.meta.url));
+const bundle = resolve(process.env.FINALS_DSH_BUNDLE_DIR || sourceRoot);
+const plugin = await import(pathToFileURL(join(bundle, "adapters/deepseek/index.js")));
+
+async function verifySkill(definition) {
+  assert.equal(definition.name, "finals-tutor");
+  assert.equal(definition.invocation.modelInvocable, true);
+  assert.equal(definition.invocation.userInvocable, true);
+  const source = await readFile(definition.path, "utf8");
+  assert.ok(source.includes("description: " + definition.description));
+  assert.ok(source.trimEnd().endsWith(definition.content));
+  assert.equal(definition.resourceBase.kind, "directory");
+  assert.equal(definition.resourceBase.path, dirname(definition.path));
+  for (const [, relative] of definition.content.matchAll(/\]\((references\/[^)]+)\)/g)) {
+    assert.ok((await readFile(join(definition.resourceBase.path, relative))).length > 0);
+  }
+  assert.ok((await readFile(join(definition.resourceBase.path, "scripts/intake.py"))).length > 0);
+}
+
+test("the native plugin registers the canonical skill with its installed resources", async () => {
+  const definitions = [];
+  plugin.apply({ skills: { register: (skill) => definitions.push(skill) } });
+  assert.equal(definitions.length, 1);
+  await verifySkill(definitions[0]);
+});
+
+// Point this at a temporary npm installation of @deepseek-ai/dsh to exercise
+// the real Cordis lifecycle and registry without a DeepSeek account.
+const runtime = process.env.FINALS_DSH_RUNTIME_DIR;
+test("Cordis can list, load, unload and reenable the installed skill", { skip: !runtime }, async () => {
+  const installed = createRequire(join(resolve(runtime), "package.json"));
+  const { Context } = await import(pathToFileURL(installed.resolve("@deepseek-ai/cordis")));
+  const { SkillRegistry } = await import(pathToFileURL(installed.resolve("@deepseek-ai/dsh-skill")));
+  const ctx = new Context();
+  try {
+    await ctx.plugin(SkillRegistry);
+    for (let pass = 0; pass < 2; pass++) {
+      const fiber = ctx.plugin(plugin);
+      await fiber;
+      assert.equal((await ctx.skills.list()).filter((skill) => skill.name === "finals-tutor").length, 1);
+      await verifySkill(await ctx.skills.get("finals-tutor"));
+      await fiber.dispose();
+      assert.equal(await ctx.skills.get("finals-tutor"), undefined);
+    }
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});

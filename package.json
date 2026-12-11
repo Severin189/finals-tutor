@@ -1,0 +1,29 @@
+{
+  "name": "dsh-plugin-finals-tutor",
+  "version": "0.1.1",
+  "description": "用课件、录播和试题排出理工科期末复习大纲，逐步讲清推导、建模与算法。",
+  "keywords": ["dsh-plugin", "期末复习", "finals-tutor"],
+  "repository": { "type": "git", "url": "git+https://github.com/Severin189/finals-tutor.git" },
+  "homepage": "https://github.com/Severin189/finals-tutor",
+  "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" },
+  "type": "module",
+  "exports": {
+    ".": "./adapters/deepseek/index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./adapters/deepseek/locale/*.json"
+  },
+  "files": [
+    "adapters/deepseek/index.js",
+    "adapters/deepseek/cordis.patch.yml",
+    "adapters/deepseek/locale/*.json",
+    ".agents/skills/finals-tutor/SKILL.md",
+    ".agents/skills/finals-tutor/agents/*.yaml",
+    ".agents/skills/finals-tutor/references/*.md",
+    ".agents/skills/finals-tutor/scripts/*.py",
+    ".agents/skills/finals-tutor/requirements*.txt"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./adapters/deepseek/cordis.patch.yml" }
+  },
+  "engines": { "dsh": "^0.2.2-rc.5" }
+}

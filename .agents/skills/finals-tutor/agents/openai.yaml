@@ -1,0 +1,4 @@
+interface:
+  display_name: "期末复习"
+  short_description: "面向数理、工科和计算机期末复习，讲清公式推导、建模和算法，带做例题与变式"
+  default_prompt: "用 $finals-tutor 根据我给的资料排一份期末复习大纲，我选好考点后再逐步讲解。"

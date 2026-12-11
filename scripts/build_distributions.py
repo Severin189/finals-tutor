@@ -1,0 +1,107 @@
+"""Package the same tutor for local agents and browser chat interfaces."""
+
+import argparse
+import gzip
+from io import BytesIO
+import json
+from pathlib import Path
+import re
+import tarfile
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILL = ROOT / ".agents" / "skills" / "finals-tutor"
+
+
+def skill_files():
+    # Include only resources the tutor uses. A developer's cache or course
+    # attachments in the workspace must never end up in an installation.
+    files = [SKILL / "SKILL.md", SKILL / "agents/openai.yaml",
+             SKILL / "requirements.txt", SKILL / "requirements-asr.txt"]
+    files.extend(sorted((SKILL / "references").glob("*.md")))
+    files.extend(sorted((SKILL / "scripts").glob("*.py")))
+    return {path.relative_to(SKILL).as_posix(): path.read_bytes() for path in files}
+
+
+def web_instructions():
+    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    frontmatter, body = text.split("\n---\n", 1)
+    sections = {}
+
+    def inline_reference(match):
+        name = match.group(1)
+        source = SKILL / "references" / name
+        if name == "intake.md":
+            source = ROOT / "adapters/gemini/attachments.md"
+        if name not in sections:
+            sections[name] = source.read_text(encoding="utf-8").strip()
+        heading = sections[name].splitlines()[0].removeprefix("# ")
+        return f"《{heading}》"
+
+    body = re.sub(r"\[[^\]]+\]\(references/([\w.-]+\.md)\)", inline_reference, body)
+    body = "\n\n".join([body.strip(), *sections.values()]) + "\n"
+    return frontmatter + "\n---\n" + body, body
+
+
+def write_zip(path, members):
+    with ZipFile(path, "w") as archive:
+        for name, content in sorted(members.items()):
+            entry = ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, content, compress_type=ZIP_DEFLATED)
+
+
+def write_dsh_bundle(path, local):
+    members = {"package.json": (ROOT / "package.json").read_bytes()}
+    for pattern in json.loads(members["package.json"])["files"]:
+        files = list(ROOT.glob(pattern))
+        if not files:
+            raise ValueError(f"DSH package.json includes a missing file pattern: {pattern}")
+        for file in files:
+            members[file.relative_to(ROOT).as_posix()] = file.read_bytes()
+    for name in local:
+        if f".agents/skills/finals-tutor/{name}" not in members:
+            raise ValueError(f"DSH package.json omits part of the skill: {name}")
+    # Use npm's package/ prefix; DSH accepts a .tgz directly in its plugin UI.
+    with path.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w") as archive:
+            for name, content in sorted(members.items()):
+                entry = tarfile.TarInfo(f"package/{name}")
+                entry.size = len(content)
+                entry.mode = 0o644
+                archive.addfile(entry, BytesIO(content))
+
+
+def build(output):
+    local = skill_files()
+    installed = {f"finals-tutor/{name}": data for name, data in local.items()}
+    gemini, chat = web_instructions()
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output, prefix=".build-") as scratch:
+        stage = Path(scratch)
+        write_zip(stage / "finals-tutor-skill.zip", installed)
+        write_dsh_bundle(stage / "finals-tutor-dsh.tgz", local)
+        write_zip(stage / "finals-tutor-gemini.zip", {"SKILL.md": gemini.encode("utf-8")})
+        (stage / "finals-tutor-chat.txt").write_bytes(chat.encode("utf-8"))
+        (stage / "多平台试用说明.md").write_bytes((ROOT / "adapters/使用方式.md").read_bytes())
+        (stage / "Gemini 使用说明.md").write_bytes((ROOT / "adapters/gemini/使用说明.md").read_bytes())
+        # The checkout uses the shared .agents tree. Published Antigravity
+        # assets use the native skills/ path because dot-directories are filtered.
+        manifest = json.loads((ROOT / ".antigravity-plugin/plugin.json").read_text(encoding="utf-8"))
+        del manifest["skills"]
+        write_zip(stage / "finals-tutor-antigravity.zip", {
+            **{f"finals-tutor/skills/{name}": data for name, data in installed.items()},
+            "finals-tutor/plugin.json": (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        })
+        for artifact in sorted(stage.iterdir()):
+            artifact.replace(output / artifact.name)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT / "dist")
+    args = parser.parse_args()
+    build(args.output.resolve())
