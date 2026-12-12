@@ -13,6 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / ".agents" / "skills" / "finals-tutor"
+CLAUDE = ROOT / "adapters" / "claude"
 MODULE_LINK = re.compile(r"\]\(modules/([a-z-]+)\.md\)")
 RESOURCE_LINK = re.compile(r"\[([^\]]+)\]\((?:\.\./)?((?:references|modules)/[\w.-]+\.md)\)")
 
@@ -76,6 +77,26 @@ def web_instructions(local):
     return frontmatter + "\n---\n" + body, body
 
 
+def claude_upload(local):
+    """Preserve progressive loading in Claude, without bundling desktop tools."""
+    header, body = local["SKILL.md"].decode("utf-8").replace("\r\n", "\n").split("\n---\n", 1)
+    context = (CLAUDE / "context.md").read_text(encoding="utf-8").strip()
+    entry = f"{header}\n---\n\n{context}\n\n{body.lstrip()}"
+    files = {"SKILL.md": entry.encode("utf-8")}
+    for path, content in local.items():
+        if path.startswith("modules/") or path in (
+            "references/ebooks.md", "references/figures.md", "references/worked-example.md"
+        ):
+            files[path] = content
+    for name in ("intake.md", "bilibili.md"):
+        files[f"references/{name}"] = (CLAUDE / name).read_bytes()
+    for path, content in files.items():
+        for _, target in RESOURCE_LINK.findall(content.decode("utf-8-sig")):
+            if target not in files:
+                raise ValueError(f"Claude 上传包中的 {path} 引用了缺失的文件 {target}")
+    return {f"finals-tutor/{path}": content for path, content in files.items()}
+
+
 def write_zip(path, members):
     with ZipFile(path, "w") as archive:
         for name, content in sorted(members.items()):
@@ -119,6 +140,8 @@ def build(output, overrides=()):
     with TemporaryDirectory(dir=output, prefix=".build-") as scratch:
         stage = Path(scratch)
         write_zip(stage / "finals-tutor-skill.zip", installed)
+        write_zip(stage / "finals-tutor-claude.zip", claude_upload(local))
+        (stage / "Claude 使用说明.md").write_bytes((CLAUDE / "使用说明.md").read_bytes())
         write_dsh_bundle(stage / "finals-tutor-dsh.tgz", local)
         write_zip(stage / "finals-tutor-gemini.zip", {"SKILL.md": gemini.encode("utf-8")})
         (stage / "finals-tutor-chat.txt").write_bytes(chat.encode("utf-8"))

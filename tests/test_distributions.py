@@ -2,6 +2,8 @@ import base64
 import hashlib
 import json
 from pathlib import Path
+import posixpath
+import re
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
@@ -59,11 +61,13 @@ class DistributionTests(unittest.TestCase):
     def assert_module_exports(self, target, replacements):
         expected = self.modules | replacements
         with ZipFile(target / "finals-tutor-skill.zip") as codex, \
+             ZipFile(target / "finals-tutor-claude.zip") as claude, \
              ZipFile(target / "finals-tutor-antigravity.zip") as agy, \
              tarfile.open(target / "finals-tutor-dsh.tgz") as dsh:
             for name, content in expected.items():
                 relative = f"finals-tutor/modules/{name}.md"
                 self.assertEqual(codex.read(relative), content)
+                self.assertEqual(claude.read(relative), content)
                 self.assertEqual(agy.read("finals-tutor/skills/" + relative), content)
                 self.assertEqual(dsh.extractfile("package/.agents/skills/" + relative).read(), content)
 
@@ -155,6 +159,43 @@ class DistributionTests(unittest.TestCase):
         for path in (SKILL / "references/bilibili.md", SKILL / "references/ebooks.md", SKILL / "references/figures.md",
                      SKILL / "references/worked-example.md", ROOT / "adapters/gemini/attachments.md"):
             self.assertEqual(body.count(path.read_text(encoding="utf-8").strip()), 1, path.name)
+
+    def test_claude_upload_is_a_single_folder_with_cloud_only_resources(self):
+        with ZipFile(self.output / "finals-tutor-claude.zip") as archive:
+            files = {name: archive.read(name).decode("utf-8-sig") for name in archive.namelist()}
+        entry = files["finals-tutor/SKILL.md"].replace("\r\n", "\n")
+        header, body = entry.split("\n---\n", 1)
+        self.assertTrue(header.startswith("---\nname: finals-tutor\n"))
+        description = next(line for line in header.splitlines() if line.startswith("description: "))
+        self.assertLessEqual(len(description.removeprefix("description: ")), 200)
+        canonical = (SKILL / "SKILL.md").read_text(encoding="utf-8").split("\n---\n", 1)[1]
+        self.assertTrue(body.endswith(canonical.lstrip()))
+        self.assertIn("云端执行环境与学生的电脑隔离", body)
+        self.assertIn("当前对话", files["finals-tutor/references/intake.md"])
+        self.assertIn("BV 号", files["finals-tutor/references/bilibili.md"])
+        for name, content in files.items():
+            self.assertTrue(name.startswith("finals-tutor/") and name.endswith(".md"), name)
+            self.assertNotIn("scripts/", content)
+            self.assertNotIn("--install", content)
+            for link in re.findall(r"\]\(([^)#\n]+\.md)(?:#[^)\n]*)?\)", content):
+                if not urlsplit(link).scheme:
+                    target = posixpath.normpath(posixpath.join(posixpath.dirname(name), link))
+                    self.assertIn(target, files, f"{name} -> {link}")
+
+    def test_claude_code_marketplace_reuses_the_local_skill_and_plugin_version(self):
+        manifests = ROOT / ".claude-plugin"
+        market = json.loads((manifests / "marketplace.json").read_text(encoding="utf-8"))
+        plugin = json.loads((manifests / "plugin.json").read_text(encoding="utf-8"))
+        package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+        listing, = market["plugins"]
+        self.assertEqual(market["name"], "severin189")
+        self.assertEqual(listing["name"], plugin["name"])
+        self.assertEqual(plugin["name"], SKILL.name)
+        self.assertEqual(plugin["version"], package["version"])
+        path, = plugin["skills"]
+        self.assertEqual((ROOT / listing["source"] / path).resolve(), SKILL.resolve())
+        self.assertEqual((self.output / "Claude 使用说明.md").read_bytes(),
+                         (ROOT / "adapters/claude/使用说明.md").read_bytes())
 
     def test_antigravity_plugin_discovers_the_packaged_skill_by_default(self):
         with ZipFile(self.output / "finals-tutor-antigravity.zip") as archive:

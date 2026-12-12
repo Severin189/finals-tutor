@@ -139,6 +139,22 @@ def _assets(source, rows):
             yield region["image"]
 
 
+def previous_topic_ids(root):
+    """Carry only the name/ID index. Old evidence and scope decisions need a fresh check."""
+    for filename in ("course-map.json", "topic-ids.json"):
+        if not (root / filename).is_file():
+            continue
+        data = json.loads(local_file(root, filename).read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict) or "topic_ids" not in data:
+            continue
+        ids = data["topic_ids"]
+        if not isinstance(ids, dict) or not all(
+                name.strip() and isinstance(code, str) and code.strip() for name, code in ids.items()):
+            raise ValueError("旧资料包的知识点编号表无效")
+        return ids
+    return {}
+
+
 def extend_bundle(previous, target):
     """Copy just the review evidence with stable references. Never mutate the original."""
     root = previous.resolve().parent
@@ -171,4 +187,8 @@ def extend_bundle(previous, target):
             output.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, output)
         shutil.copyfile(root / source["evidence"], target / source["evidence"])
+    ids = previous_topic_ids(root)
+    if ids:
+        (target / "topic-ids.json").write_text(
+            json.dumps({"topic_ids": ids}, ensure_ascii=False, indent=2), encoding="utf-8")
     return records

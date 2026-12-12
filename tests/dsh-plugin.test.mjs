@@ -24,6 +24,11 @@ async function verifySkill(definition) {
   for (const script of ["intake.py", "setup_tools.py", "bootstrap.ps1", "bootstrap.sh"]) {
     assert.ok((await readFile(join(definition.resourceBase.path, "scripts", script))).length > 0);
   }
+  const outline = await readFile(join(definition.resourceBase.path, "modules", "outline.md"), "utf8");
+  assert.ok(definition.content.includes("modules/outline.md"));
+  for (const section of ["课程目录", "考点与题型", "推荐复习路线"]) {
+    assert.ok(outline.includes(section), `Missing outline section: ${section}`);
+  }
 }
 
 test("the native plugin registers the canonical skill with its installed resources", async () => {

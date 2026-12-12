@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 
-from course_bundle import read_rows
+from course_bundle import previous_topic_ids, read_rows
 from media_cache import _writing
 from read_evidence import _compact
 
@@ -77,6 +77,57 @@ def citations(root, by_id, roles, refs):
             details[ref] = {"source": sid, "locator": row["locator"], "needs_check": verify,
                             "review_only": bool(row.get("review_only"))}
     return details
+
+
+def add_outline(registry, draft, result):
+    """Check course order independently of the prerequisite-ordered study plan."""
+    groups = draft.get("outline")
+    if not isinstance(groups, list) or not groups:
+        raise ValueError("分章大纲 outline 需要提供章、节与知识点编号")
+    # Reserve even retired IDs so that removing a topic cannot redirect an old follow-up.
+    owners = {_compact(code): _compact(name) for name, code in registry.items()}
+    previous = {_compact(name): code for name, code in registry.items()}
+    if len(owners) != len(registry) or len(previous) != len(registry):
+        raise ValueError("旧资料包的知识点编号表有重复")
+    active = {}
+    for raw, topic in zip(draft["topics"], result["topics"]):
+        name = topic["name"]
+        label = _compact(name)
+        code = required_text(raw, "id") if "id" in raw else previous.get(label)
+        if not code or not re.fullmatch(r"[\w.-]+", code):
+            raise ValueError(f"{name} 缺少有效知识点编号 id，例如 2.1.3 或 K01")
+        key = _compact(code)
+        if key in owners and owners[key] != label:
+            raise ValueError(f"知识点编号 {code} 重复或已被其他考点使用")
+        if label in previous and previous[label] != code:
+            raise ValueError(f"{name} 应沿用原编号 {previous[label]}")
+        if label not in previous:
+            registry[name] = code
+        owners[key] = label
+        topic["id"] = code
+        if topic["basis"] != "基础":
+            topic["priority"] = required_text(raw, "priority")
+            if not topic["question_types"]:
+                raise ValueError(f"{name} 需说明题型，暂不清楚时写待核实")
+            active[code] = name
+
+    outline, listed = [], set()
+    for group in groups:
+        item = {"chapter": required_text(group, "chapter")}
+        if "section" in group:
+            item["section"] = required_text(group, "section")
+        codes = strings(group.get("ids"), "ids")
+        if not codes or len(codes) != len(group["ids"]):
+            raise ValueError("章节的知识点编号不可为空或重复，未知内容单列在 pending")
+        for code in codes:
+            if code not in active or code in listed:
+                raise ValueError(f"目录编号 {code} 未知、重复或仅属补基础")
+            listed.add(code)
+        outline.append({**item, "ids": codes})
+    if missing := active.keys() - listed:
+        raise ValueError(f"分章大纲遗漏知识点 {sorted(missing)}")
+    result.update(outline=outline, review_order=[t["id"] for t in result["topics"]],
+                  topic_ids=registry)
 
 
 def build_map(manifest, draft):
@@ -155,9 +206,13 @@ def build_map(manifest, draft):
         raise ValueError(f"遗漏学生要求的考点 {sorted(missing)}")
     if not planned:
         raise ValueError("至少保留一项复习目标")
-    return {"schema_version": 1, "course": course, "scope": scope, "sources": roles,
-            "topics": output, "evidence": dict(sorted(evidence.items())), "checked": checked,
-            "pending": list(dict.fromkeys(pending))}
+    result = {"schema_version": 1, "course": course, "scope": scope, "sources": roles,
+              "topics": output, "evidence": dict(sorted(evidence.items())), "checked": checked,
+              "pending": list(dict.fromkeys(pending))}
+    registry = previous_topic_ids(manifest.resolve().parent)
+    if "outline" in draft or any("id" in topic for topic in topics) or registry:
+        add_outline(registry, draft, result)
+    return result
 
 
 def main(argv=None):
