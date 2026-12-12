@@ -1,3 +1,4 @@
+from base64 import b64decode
 from io import BytesIO
 import json
 import os
@@ -16,6 +17,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / ".agents" / "skills" / "finals-tutor" / "scripts" / "intake.py"
 SOURCE = "https://www.bilibili.com/video/BV123456789A/?p=2"
+PIXEL = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
 def write_pdf(path, commands, resources=b"<< >>"):
@@ -24,7 +26,8 @@ def write_pdf(path, commands, resources=b"<< >>"):
     page[NameObject("/Resources")] = DictionaryObject.read_from_stream(BytesIO(resources), None)
     content = DecodedStreamObject()
     content.set_data(commands)
-    page[NameObject("/Contents")] = content
+    # A PDF content stream must be an indirect object for Poppler to render it.
+    page[NameObject("/Contents")] = writer._add_object(content)
     writer.write(path)
 
 
@@ -37,7 +40,8 @@ class IntakeTests(unittest.TestCase):
     def run_intake(self, *args, code=0):
         proc = subprocess.run([sys.executable, "-B", str(CLI), "-o", str(self.root), *map(str, args)],
                               capture_output=True, encoding="utf-8", timeout=45,
-                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8",
+                                   "FINALS_TUTOR_CACHE_DIR": str(self.root / "分析缓存")})
         self.assertEqual(proc.returncode, code, proc.stderr)
         manifest = Path(proc.stdout.strip())
         self.assertTrue(manifest.is_file(), proc.stdout)
@@ -95,6 +99,109 @@ class IntakeTests(unittest.TestCase):
         self.assertIn("第一次导入", (old / "S01.json").read_text(encoding="utf-8"))
         self.assertIn("订正后的资料", (new / "S01.json").read_text(encoding="utf-8"))
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "需要 FFmpeg")
+    def test_cached_part_and_direct_video_share_evidence_and_can_refill_just_one_frame(self):
+        cache = self.root / "分 P"
+        cache.mkdir()
+        (cache / "videoInfo.json").write_text(json.dumps({"bvid": "BV123456789A", "p": 2}), encoding="utf-8")
+        video = cache / "板书.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                        "color=blue:s=80x80:d=3", "-c:v", "mpeg4", str(video)], timeout=15, check=True)
+        video.with_suffix(".srt").write_text("1\n00:00:01,000 --> 00:00:02,000\n注意负号。\n", encoding="utf-8")
+        notes = self.root / "考纲.txt"
+        notes.write_text("只考计算。", encoding="utf-8")
+        bundle, sources = self.run_intake(SOURCE, notes, "BV123456789A", "--bv-cache", cache,
+                                          "--media-mode", "quick", code=1)
+        self.assertEqual([s["status"] for s in sources], ["available", "available", "error"])
+        direct, _ = self.run_intake(video, "--media-mode", "quick")
+        cached = json.loads((bundle / "S01.json").read_text(encoding="utf-8"))
+        self.assertEqual(cached, json.loads((direct / "S01.json").read_text(encoding="utf-8")))
+        self.assertIn("注意负号。", [item["text"] for item in cached])
+        cue, = [row for row in cached if row["type"] == "transcript"]
+        self.assertTrue(1000 <= cue["frame_ms"] < 2000)
+        linked, = [r for r in cached if r.get("image") and r.get("check_visual")]
+        self.assertEqual(cue["frame_ms"], linked["start_ms"])
+        review = self.evidence(bundle, "--source", "S01", "--review")
+        candidate = review[0]["nearby_images"][0]
+        self.assertTrue(candidate["in_interval"])
+        self.assertEqual(candidate["image"], linked["image"])
+        extra, _ = self.run_intake(SOURCE, "--bv-cache", cache, "--media-mode", "frames", "--frame-at", "1")
+        frame, = json.loads((extra / "S01.json").read_text(encoding="utf-8"))
+        self.assertEqual(frame["start_ms"], 1000)
+        self.assertTrue((extra / frame["image"]).is_file())
+
+    def evidence(self, bundle, *args):
+        result = subprocess.run([sys.executable, "-B", str(CLI.with_name("read_evidence.py")),
+                                 str(bundle / "manifest.json"), *args], check=True, capture_output=True)
+        return json.loads(result.stdout)["items"]
+
+    def test_zip_duplicate_names_unknown_extension_and_image_only(self):
+        source = self.root / "整门课.zip"
+        with ZipFile(source, "w") as archive:
+            archive.writestr("第10周/通知.txt", "期末不考证明。")
+            archive.writestr("第2周/通知.txt", "小测验。")
+            archive.writestr("板书.PNG", PIXEL)
+            archive.writestr("忽略.unknown", b"no")
+        broken = self.root / "假图片.jpg"
+        broken.write_bytes(b"not a photograph")
+        bundle, sources = self.run_intake(source, broken, code=1)
+        summary = self.evidence(bundle, "--overview")
+        self.assertEqual([s["status"] for s in summary], ["partial", "available", "available", "available", "error"])
+        texts = self.evidence(bundle, "--find", "通知")  # filenames are not course evidence
+        self.assertFalse(texts)
+        selected, = self.evidence(bundle, "--review")
+        self.assertEqual((selected["archive"], selected["member"]), (source.name, "第10周/通知.txt"))
+        documents = [s["member"] for s in summary if s.get("kind") == "txt"]
+        self.assertEqual(documents, ["第2周/通知.txt", "第10周/通知.txt"])
+        image, = [s for s in sources if s.get("kind") == "image"]
+        row, = self.evidence(bundle, "--source", image["id"])
+        self.assertEqual((bundle / row["image"]).read_bytes(), PIXEL)
+        self.assertEqual(row["text"], "")
+        self.assertEqual(image["images_to_review"], 1)
+
+    def test_docx_and_pptx_embedded_picture_use_correct_locations_and_skip_external_rels(self):
+        word = self.root / "题.docx"
+        ppt = self.root / "课.pptx"
+        rels = """<Relationships><Relationship Id="src" Type="image" Target="../media/a.png"/>
+                  <Relationship Id="out" Type="image" Target="https://example.invalid/a.png"
+                   TargetMode="External"/></Relationships>"""
+        with ZipFile(word, "w") as arc:
+            arc.writestr("word/document.xml", """<document xmlns:r="urn:r"><body>
+                <p><r><t>看图</t></r></p><p><drawing><blip r:embed="src"/><blip r:embed="out"/></drawing></p>
+                </body></document>""")
+            arc.writestr("word/_rels/document.xml.rels", rels.replace("../media", "media"))
+            arc.writestr("word/media/a.png", PIXEL)
+        with ZipFile(ppt, "w") as arc:
+            arc.writestr("ppt/presentation.xml", """<presentation xmlns:r="urn:r">
+                <sldIdLst><sldId r:id="s1"/></sldIdLst></presentation>""")
+            arc.writestr("ppt/_rels/presentation.xml.rels", """<Relationships>
+                <Relationship Id="s1" Type="slide" Target="slides/slide5.xml"/></Relationships>""")
+            arc.writestr("ppt/slides/slide5.xml", """<sld xmlns:r="urn:r"><cSld><spTree>
+                <pic><blip r:embed="src"/></pic></spTree></cSld></sld>""")
+            arc.writestr("ppt/slides/_rels/slide5.xml.rels", rels)
+            arc.writestr("ppt/media/a.png", PIXEL)
+        bundle, sources = self.run_intake(word, ppt)
+        self.assertEqual([s["images_to_review"] for s in sources], [1, 1])
+        rows = [r for r in self.evidence(bundle) if "image" in r]
+        self.assertEqual([r["locator"] for r in rows], ["正文段落 2 · 配图 1", "第 1 页幻灯片 · 配图 1"])
+        self.assertEqual([(bundle / r["image"]).read_bytes() for r in rows], [PIXEL, PIXEL])
+
+    def test_minimal_python_can_check_tools_and_read_images_without_ocr(self):
+        image = self.root / "截图.png"
+        image.write_bytes(PIXEL)
+        env = dict(os.environ, PATH="", PYTHONPATH="")
+        def launch(*args):
+            return subprocess.run([sys.executable, "-B", "-S", str(CLI), *args], env=env,
+                                  capture_output=True, check=True, timeout=20).stdout
+        result = json.loads(launch("--check"))
+        self.assertFalse(any(result["executables"].values()))
+        self.assertFalse(any(result["modules"].values()))
+        bundle = Path(launch("-o", str(self.root), "--no-cache", "--ocr", "rapidocr", str(image)).decode().strip())
+        record, = json.loads(bundle.read_text(encoding="utf-8"))["sources"]
+        self.assertEqual(record["status"], "available")
+        self.assertIn("OCR", record["warnings"][0])
+        self.assertTrue((bundle.parent / "S01" / "original.png").exists())
+
     def test_evidence_paging_reassembles_long_passage_and_keeps_its_locator(self):
         source = self.root / "教材.txt"
         passage = "初始条件" + "已知量未知量" * 700 + "结束。"
@@ -135,6 +242,25 @@ class IntakeTests(unittest.TestCase):
             first = last + 1
 
     @unittest.skipUnless(shutil.which("pdftoppm"), "缺少 Poppler")
+    def test_scanned_exam_covers_all_short_pages_and_lists_missing_long_ranges(self):
+        pdf = self.root / "试卷.pdf"
+        writer = PdfWriter()
+        for _ in range(12):
+            writer.add_blank_page(160, 60)
+        writer.write(pdf)
+        bundle, sources = self.run_intake(pdf)
+        self.assertEqual(sources[0]["rendered_pages"], ["1-12"])
+        self.assertNotIn("pending_pages", sources[0])
+        self.assertEqual([r["page"] for r in self.evidence(bundle, "--limit", "20")], list(range(1, 13)))
+        for _ in range(18):
+            writer.add_blank_page(160, 60)
+        writer.write(pdf)
+        partial, sources = self.run_intake(pdf, "--pdf-page", "4-6", "--pdf-page", "6")
+        self.assertEqual(sources[0]["status"], "partial")
+        self.assertEqual(sources[0]["pending_pages"], ["1-3", "7-30"])
+        self.assertEqual(len(self.evidence(partial)), 3)
+
+    @unittest.skipUnless(shutil.which("pdftoppm"), "缺少 Poppler")
     def test_scanned_page_workflow_emits_an_openable_relative_png(self):
         scan = self.root / "扫描页.pdf"
         # A two-pixel grayscale image on a page with no text layer.
@@ -144,6 +270,11 @@ class IntakeTests(unittest.TestCase):
         screenshot, = [Path(row["image"]) for row in rows if "image" in row]
         self.assertFalse(screenshot.is_absolute())
         self.assertEqual((bundle / screenshot).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertGreater((bundle / screenshot).stat().st_size, 1024)
+        auto, report = self.run_intake(scan)
+        self.assertEqual(report[0]["pages_without_text"], 1)
+        auto_row, = self.evidence(auto)
+        self.assertEqual((auto / auto_row["image"]).read_bytes(), (bundle / screenshot).read_bytes())
 
 
 if __name__ == "__main__":

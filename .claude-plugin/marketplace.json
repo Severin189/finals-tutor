@@ -1,0 +1,14 @@
+{
+  "name": "severin189",
+  "owner": { "name": "Severin189" },
+  "metadata": {
+    "description": "Severin189 的理工科复习插件"
+  },
+  "plugins": [
+    {
+      "name": "finals-tutor",
+      "source": "./",
+      "description": "用课程材料整理理工科期末复习大纲，从基础概念讲到同类题的解法。"
+    }
+  ]
+}
