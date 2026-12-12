@@ -3,8 +3,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / ".agents" / "skills" / "finals-tutor" / "scripts"
@@ -94,6 +96,13 @@ class MediaIntegrationTests(unittest.TestCase):
         self.assertEqual(embedded_text["text"], "这行来自内嵌轨。")
         self.assertFalse(embedded["warnings"])
 
+        with patch("media._scene_times") as scan, patch("media._local_asr") as asr:
+            quick = extract_media(path, self.root / "预览", asr_model="未下载模型", mode="quick")
+            scan.assert_not_called()
+            asr.assert_not_called()
+        self.assertIn(embedded_text, quick["items"])
+        self.assertEqual([item["start_ms"] for item in quick["items"] if item["type"] == "frame"], [0, 2000])
+
         transcript = self.root / "手工 转写.txt"
         transcript.write_text("这行来自手工转写。", encoding="utf-8")
         subtitles(path.with_suffix(".srt"), "这一行是自动发现的同名字幕。")
@@ -102,6 +111,41 @@ class MediaIntegrationTests(unittest.TestCase):
         self.assertEqual([item["text"] for item in text_items], ["这行来自手工转写。"])
         self.assertNotIn("start_ms", text_items[0])
         self.assertEqual(text_items[0]["transcript_source"], str(transcript.resolve()))
+
+    def test_quick_asr_retries_only_the_failed_block_and_keeps_video_timestamps(self):
+        path = self.root / "分段转写.mp4"
+        ffmpeg("-f", "lavfi", "-i", "color=white:s=160x96:r=8:d=4",
+               "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+               "-c:v", "mpeg4", "-c:a", "aac", str(path))
+        whisper = Mock()
+        model = whisper.WhisperModel.return_value
+        batch = whisper.BatchedInferencePipeline.return_value
+
+        def incomplete():
+            yield SimpleNamespace(text="失败前的一部分", start=0, end=1)
+            raise RuntimeError("batch failed")
+
+        batch.transcribe.side_effect = [
+            ([SimpleNamespace(text="第一段", start=0.5, end=1)], None),
+            (incomplete(), None),
+        ]
+
+        def retry(audio, **options):
+            with wave.open(audio) as stream:
+                self.assertEqual(stream.getnchannels(), 1)
+                self.assertEqual(stream.getframerate(), 16000)
+                self.assertAlmostEqual(stream.getnframes() / 16000, 2, places=2)
+            return [SimpleNamespace(text="第二段", start=0.25, end=1.5)], None
+
+        model.transcribe.side_effect = retry
+        with patch.dict(sys.modules, {"faster_whisper": whisper}), patch("media._ASR_BLOCK_SECONDS", 2):
+            result = extract_media(path, self.root / "预览", asr_model="local", mode="quick")
+        self.assertEqual(batch.transcribe.call_count, 2)
+        model.transcribe.assert_called_once()
+        self.assertTrue(any("batch failed" in warning for warning in result["warnings"]))
+        self.assertEqual([item["start_ms"] for item in result["items"]], [0, 500, 2250, 3500])
+        self.assertEqual([item["text"] for item in result["items"] if item["type"] == "transcript"],
+                         ["第一段", "第二段"])
 
     def test_audio_without_transcript_reports_the_gap(self):
         path = self.root / "仅 音频.wav"

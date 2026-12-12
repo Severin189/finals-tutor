@@ -1,0 +1,3 @@
+# Optional local CPU transcriber. Model files are separate.
+sherpa-onnx==2.0.4
+numpy>=1.23

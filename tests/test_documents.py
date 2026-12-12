@@ -1,4 +1,6 @@
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -46,6 +48,98 @@ class DocumentExtractionTests(unittest.TestCase):
         result = extract_document(self.text_file("空.txt", "\n  \n", "utf-16"))
         self.assertEqual(result["items"], [])
         self.assertTrue(result["warnings"])
+
+    def test_tex_preserves_math_and_does_not_expand_files(self):
+        text = "\\section{方差}\n\\[s^2=\\frac{1}{n-1}\\sum_i(x_i-\\bar x)^2\\]\n\\input{课后答案.tex}"
+        self.text_file("课后答案.tex", "不得展开")
+        path = self.text_file("公式.TeX", text)
+        result = extract_document(path)
+        self.assertEqual(result["items"], [{"locator": "第 1–3 行", "text": path.read_bytes().decode("utf-8")}])
+        self.assertIn("未编译", result["warnings"][0])
+
+    def test_html_keeps_math_and_ignores_active_content(self):
+        page = '''<html><head><title>忽略标题</title><style>忽略样式</style></head><body>
+            <h2>样本 &amp; 总体</h2><script>忽略脚本</script>
+            <p>方差 s<sub>i</sub><sup>2</sup> = <script type="math/tex">x^2</script></p>
+            <p><math><semantics><mi>a</mi><annotation encoding="application/x-tex">a_k</annotation></semantics></math></p>
+            <table><tr><th>变量</th><th>值</th></tr><tr><td>x</td><td>−0.3</td></tr></table>
+            <img alt="坐标图" src="https://example.invalid/plot.svg"></body></html>'''
+        for suffix in ("htm", "HTML"):
+            result = extract_document(self.text_file("讲义." + suffix, page))
+            self.assertEqual([row["text"] for row in result["items"]],
+                             ["样本 & 总体", "方差 s_{i}^{2} = $x^2$", "$a_k$", "变量 | 值", "x | −0.3", "[图注：坐标图]"])
+            self.assertIn("第 2 行", result["items"][0]["locator"])
+            self.assertTrue(any("原图" in message for message in result["warnings"]))
+
+    def test_epub_follows_spine_and_keeps_readable_chapters(self):
+        path = self.office_file("教材.epub", {
+            "META-INF/container.xml": '''<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                <rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>''',
+            "OPS/content.opf": '''<package xmlns="http://www.idpf.org/2007/opf"><manifest>
+                <item id="last" href="text/a.xhtml" media-type="application/xhtml+xml"/>
+                <item id="first" href="text/b%20b.xhtml#top" media-type="application/xhtml+xml"/>
+                <item id="extra" href="text/extra.xhtml" media-type="application/xhtml+xml"/>
+                <item id="web" href="https://example.invalid/" media-type="application/xhtml+xml"/>
+                </manifest><spine><itemref idref="first"/><itemref idref="extra"/>
+                <itemref idref="web"/><itemref idref="last"/></spine></package>''',
+            "OPS/text/a.xhtml": "<html><body><p>第二章</p></body></html>",
+            "OPS/text/b b.xhtml": '<html><body><p>第一章</p><img src="figure.png"/></body></html>',
+            "OPS/text/unused.xhtml": "<p>未使用的目录</p>",
+        })
+        result = extract_document(path)
+        self.assertEqual([row["text"] for row in result["items"]], ["第一章", "第二章"])
+        self.assertIn("OPS/text/b b.xhtml", result["items"][0]["locator"])
+        self.assertIn("第 4 节", result["items"][-1]["locator"])
+        self.assertTrue(any("原图" in message for message in result["warnings"]))
+        self.assertTrue(any("提取失败" in message for message in result["warnings"]))
+        self.assertTrue(any("超出书内" in message for message in result["warnings"]))
+
+    def test_csv_preserves_empty_fields_quotes_and_physical_line_numbers(self):
+        source = '编号,分数,备注\n001,,\"含逗号,\n分两行\"\n\n002,-0.30,=SUM(B2:B2)'
+        result = extract_document(self.text_file("作业.csv", source, "gb18030"))
+        self.assertEqual([row["locator"] for row in result["items"]], ["第 1 行", "第 2–3 行", "第 5 行"])
+        self.assertEqual(result["items"][1]["text"].splitlines(), ['001,,"含逗号,', '分两行"'])
+        self.assertEqual(result["items"][2]["text"], "002,-0.30,=SUM(B2:B2)")
+        self.assertTrue(any("GB18030" in message for message in result["warnings"]))
+
+    def test_xlsx_preserves_sheet_order_sparse_cells_and_formula_sources(self):
+        path = self.office_file("实验.xlsx", {
+            "xl/workbook.xml": '''<workbook xmlns="urn:sheet" xmlns:r="urn:relationship"><sheets>
+                <sheet name="结果" r:id="r2"/><sheet name="原始值" r:id="r1"/></sheets></workbook>''',
+            "xl/_rels/workbook.xml.rels": '''<Relationships>
+                <Relationship Id="r1" Type="urn:table/worksheet" Target="/xl/worksheets/sheet1.xml"/>
+                <Relationship Id="r2" Type="worksheet" Target="worksheets/sheet2.xml"/></Relationships>''',
+            "xl/sharedStrings.xml": "<sst><si><r><t>均</t></r><r><t>值</t></r><rPh><t>zhi</t></rPh></si></sst>",
+            "xl/worksheets/sheet1.xml": '''<worksheet><sheetData><row r="45">
+                <c r="C45" t="inlineStr"><is><t>观测值</t></is></c><c r="D45"><v>-0.30</v></c>
+                </row></sheetData></worksheet>''',
+            "xl/worksheets/sheet2.xml": '''<worksheet xmlns="urn:sheet"><sheetData><row r="1">
+                <c r="A1" t="s"><v>0</v></c><c r="C1"><f>AVERAGE(原始值!D45:D55)</f><v>42</v></c>
+                <c r="D1" t="s"><v>-1</v></c><c r="F1"><f>C1^2</f></c></row></sheetData><drawing/></worksheet>''',
+        })
+        result = extract_document(path)
+        self.assertEqual(result["items"], [
+            {"locator": "工作表 1「结果」 · 第 1 行", "text": "A1: 均值 | C1: =AVERAGE(原始值!D45:D55)（缓存值 42） | F1: =C1^2"},
+            {"locator": "工作表 2「原始值」 · 第 45 行", "text": "C45: 观测值 | D45: -0.30"}])
+        self.assertTrue(any("图表" in message for message in result["warnings"]))
+        self.assertTrue(any("D1" in message for message in result["warnings"]))
+
+    def test_cli_corrupt_input_does_not_discard_other_sources(self):
+        sources = [self.text_file("损坏.xlsx", "损坏"), self.text_file("课堂.html", "<p>方差</p>"),
+                   self.text_file("损坏.csv", 'a,"unclosed'), self.text_file("作业.tex", "$x^2$")]
+        cli = Path(__file__).resolve().parents[1] / ".agents/skills/finals-tutor/scripts/intake.py"
+        process = subprocess.run([sys.executable, "-B", "-S", str(cli), "--no-cache", "-o", str(self.directory),
+                                  *map(str, sources)], capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(process.returncode, 1, process.stderr)
+        manifest = json.loads(Path(process.stdout.strip()).read_text(encoding="utf-8"))
+        self.assertEqual([source["status"] for source in manifest["sources"]], ["error", "available", "error", "available"])
+
+    def test_archive_rejects_custom_entities_before_xml_expansion(self):
+        path = self.office_file("实体.epub", {
+            "META-INF/container.xml": '''<!DOCTYPE container [<!ENTITY a "x">]><container>&a;</container>'''
+        })
+        with self.assertRaisesRegex(ValueError, "自定义 XML 实体"):
+            extract_document(path)
 
     def test_caption_cues_and_malformed_content(self):
         srt = "1\n00:01:05,000 --> 00:01:07,800\n这里有两行\n第二行\n\n损坏的字幕\n"
@@ -113,6 +207,7 @@ class DocumentExtractionTests(unittest.TestCase):
         path = self.directory / "synthetic.pdf"
         writer.write(path)
         result = extract_document(path)
+        self.assertEqual(result["unreadable_pages"], [2])
         self.assertEqual([item["locator"] for item in result["items"]], ["第 1 页", "第 3 页"])
         self.assertEqual([item["text"] for item in result["items"]], ["First page", "Third page"])
         self.assertTrue(any("第 1 页" in warning and "绘图" in warning for warning in result["warnings"]))

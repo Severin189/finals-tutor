@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-finals-tutor",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "用课件、录播和试题排出理工科期末复习大纲，逐步讲清推导、建模与算法。",
   "keywords": ["dsh-plugin", "期末复习", "finals-tutor"],
   "repository": { "type": "git", "url": "git+https://github.com/Severin189/finals-tutor.git" },
@@ -18,8 +18,11 @@
     "adapters/deepseek/locale/*.json",
     ".agents/skills/finals-tutor/SKILL.md",
     ".agents/skills/finals-tutor/agents/*.yaml",
+    ".agents/skills/finals-tutor/modules/*.md",
     ".agents/skills/finals-tutor/references/*.md",
     ".agents/skills/finals-tutor/scripts/*.py",
+    ".agents/skills/finals-tutor/scripts/bootstrap.ps1",
+    ".agents/skills/finals-tutor/scripts/bootstrap.sh",
     ".agents/skills/finals-tutor/requirements*.txt"
   ],
   "dsh": {

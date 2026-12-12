@@ -18,10 +18,12 @@ async function verifySkill(definition) {
   assert.ok(source.trimEnd().endsWith(definition.content));
   assert.equal(definition.resourceBase.kind, "directory");
   assert.equal(definition.resourceBase.path, dirname(definition.path));
-  for (const [, relative] of definition.content.matchAll(/\]\((references\/[^)]+)\)/g)) {
+  for (const [, relative] of definition.content.matchAll(/\]\(((?:references|modules)\/[^)]+)\)/g)) {
     assert.ok((await readFile(join(definition.resourceBase.path, relative))).length > 0);
   }
-  assert.ok((await readFile(join(definition.resourceBase.path, "scripts/intake.py"))).length > 0);
+  for (const script of ["intake.py", "setup_tools.py", "bootstrap.ps1", "bootstrap.sh"]) {
+    assert.ok((await readFile(join(definition.resourceBase.path, "scripts", script))).length > 0);
+  }
 }
 
 test("the native plugin registers the canonical skill with its installed resources", async () => {

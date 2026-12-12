@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "finals-tutor",
   "displayName": "期末复习 · Finals Tutor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "根据课程资料梳理理工科和计算机考点，从零讲清推导、建模和算法，再带学生做例题与变式。",
   "skills": ["./.agents/skills"],
   "suggestedPrompts": [

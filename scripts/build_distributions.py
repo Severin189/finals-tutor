@@ -13,34 +13,65 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / ".agents" / "skills" / "finals-tutor"
+MODULE_LINK = re.compile(r"\]\(modules/([a-z-]+)\.md\)")
+RESOURCE_LINK = re.compile(r"\[([^\]]+)\]\((?:\.\./)?((?:references|modules)/[\w.-]+\.md)\)")
 
 
-def skill_files():
+def skill_files(overrides=()):
     # Include only resources the tutor uses. A developer's cache or course
     # attachments in the workspace must never end up in an installation.
     files = [SKILL / "SKILL.md", SKILL / "agents/openai.yaml",
-             SKILL / "requirements.txt", SKILL / "requirements-asr.txt"]
+             SKILL / "requirements.txt", SKILL / "requirements-asr.txt", SKILL / "requirements-sensevoice.txt",
+             SKILL / "requirements-ocr.txt"]
     files.extend(sorted((SKILL / "references").glob("*.md")))
     files.extend(sorted((SKILL / "scripts").glob("*.py")))
-    return {path.relative_to(SKILL).as_posix(): path.read_bytes() for path in files}
+    files.extend(SKILL / "scripts" / script for script in ("bootstrap.ps1", "bootstrap.sh"))
+    local = {path.relative_to(SKILL).as_posix(): path.read_bytes() for path in files}
+    names = MODULE_LINK.findall(local["SKILL.md"].decode("utf-8"))
+    choices = {}
+    for override in overrides:
+        name, separator, filename = override.partition("=")
+        if name not in names or not separator or not filename:
+            raise ValueError(f"请使用 模块名=文件路径，可用模块为 {', '.join(names)}")
+        if name in choices:
+            raise ValueError(f"模块 {name} 重复指定")
+        choices[name] = Path(filename)
+    for name in names:
+        relative = f"modules/{name}.md"
+        path = choices.get(name, SKILL / relative)
+        content = path.read_bytes()
+        if not content.decode("utf-8-sig").strip():
+            raise ValueError(f"模块 {name} 为空")
+        local[relative] = content
+    return local
 
 
-def web_instructions():
-    text = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+def web_instructions(local):
+    text = local["SKILL.md"].decode("utf-8").replace("\r\n", "\n")
     frontmatter, body = text.split("\n---\n", 1)
     sections = {}
 
     def inline_reference(match):
-        name = match.group(1)
-        source = SKILL / "references" / name
-        if name == "intake.md":
-            source = ROOT / "adapters/gemini/attachments.md"
+        label, name = match.groups()
         if name not in sections:
-            sections[name] = source.read_text(encoding="utf-8").strip()
+            if name == "references/intake.md":
+                content = (ROOT / "adapters/gemini/attachments.md").read_text(encoding="utf-8")
+            elif name in local:
+                content = local[name].decode("utf-8-sig").replace("\r\n", "\n")
+            else:
+                raise ValueError(f"缺少模块引用的文件 {name}")
+            # Keep a heading in place while resolving nested or repeated links.
+            content = content.strip()
+            if not content.startswith("# "):
+                content = f"# {label}\n\n{content}"
+            sections[name] = content
+            sections[name] = RESOURCE_LINK.sub(inline_reference, content)
         heading = sections[name].splitlines()[0].removeprefix("# ")
+        if name.startswith("modules/") and label != heading:
+            return f"{label}（见《{heading}》）"
         return f"《{heading}》"
 
-    body = re.sub(r"\[[^\]]+\]\(references/([\w.-]+\.md)\)", inline_reference, body)
+    body = RESOURCE_LINK.sub(inline_reference, body)
     body = "\n\n".join([body.strip(), *sections.values()]) + "\n"
     return frontmatter + "\n---\n" + body, body
 
@@ -61,7 +92,12 @@ def write_dsh_bundle(path, local):
         if not files:
             raise ValueError(f"DSH package.json includes a missing file pattern: {pattern}")
         for file in files:
-            members[file.relative_to(ROOT).as_posix()] = file.read_bytes()
+            if file.is_relative_to(SKILL):
+                relative = file.relative_to(SKILL).as_posix()
+                if relative in local:
+                    members[file.relative_to(ROOT).as_posix()] = local[relative]
+            else:
+                members[file.relative_to(ROOT).as_posix()] = file.read_bytes()
     for name in local:
         if f".agents/skills/finals-tutor/{name}" not in members:
             raise ValueError(f"DSH package.json omits part of the skill: {name}")
@@ -75,10 +111,10 @@ def write_dsh_bundle(path, local):
                 archive.addfile(entry, BytesIO(content))
 
 
-def build(output):
-    local = skill_files()
+def build(output, overrides=()):
+    local = skill_files(overrides)
     installed = {f"finals-tutor/{name}": data for name, data in local.items()}
-    gemini, chat = web_instructions()
+    gemini, chat = web_instructions(local)
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output, prefix=".build-") as scratch:
         stage = Path(scratch)
@@ -103,5 +139,10 @@ def build(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
+    parser.add_argument("--module", action="append", default=[], metavar="NAME=FILE",
+                        help="替换某个模块，例如 --module teach=我的讲法.md，可重复")
     args = parser.parse_args()
-    build(args.output.resolve())
+    try:
+        build(args.output.resolve(), args.module)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))

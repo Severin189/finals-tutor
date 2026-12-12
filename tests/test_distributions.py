@@ -22,6 +22,7 @@ class DistributionTests(unittest.TestCase):
         cls.scratch = TemporaryDirectory()
         cls.addClassCleanup(cls.scratch.cleanup)
         cls.output = Path(cls.scratch.name)
+        cls.modules = {path.stem: path.read_bytes() for path in (SKILL / "modules").glob("*.md")}
         build(cls.output)
 
     def test_local_skill_is_discoverable_with_all_relative_resources(self):
@@ -30,10 +31,117 @@ class DistributionTests(unittest.TestCase):
         installed = self.output / "codex/finals-tutor"
         self.assertEqual((installed / "SKILL.md").read_bytes(), (SKILL / "SKILL.md").read_bytes())
         self.assertTrue((installed / "scripts/intake.py").is_file())
-        for player_file in ("scripts/bili_watch.py", "scripts/bili_page.py"):
-            self.assertEqual((installed / player_file).read_bytes(), (SKILL / player_file).read_bytes())
+        for resource in [*SKILL.glob("scripts/*.py"), *SKILL.glob("scripts/bootstrap.*"), *SKILL.glob("requirements*.txt")]:
+            self.assertEqual((installed / resource.relative_to(SKILL)).read_bytes(), resource.read_bytes())
         for path in (SKILL / "references").glob("*.md"):
             self.assertEqual((installed / "references" / path.name).read_bytes(), path.read_bytes())
+
+    def test_scope_policy_survives_every_export_and_web_has_no_local_installer(self):
+        with ZipFile(self.output / "finals-tutor-skill.zip") as local, \
+                ZipFile(self.output / "finals-tutor-antigravity.zip") as agy, \
+                ZipFile(self.output / "finals-tutor-gemini.zip") as gemini, \
+                tarfile.open(self.output / "finals-tutor-dsh.tgz") as dsh:
+            for script in ("bootstrap.ps1", "bootstrap.sh", "setup_tools.py"):
+                relative = "finals-tutor/scripts/" + script
+                expected = (SKILL / "scripts" / script).read_bytes()
+                self.assertEqual(local.read(relative), expected)
+                self.assertEqual(agy.read("finals-tutor/skills/" + relative), expected)
+                self.assertEqual(dsh.extractfile("package/.agents/skills/" + relative).read(), expected)
+            web = gemini.read("SKILL.md").decode()
+            self.assertNotIn("setup_tools.py", web)
+            self.assertNotIn("--install", web)
+            for text in (web, local.read("finals-tutor/SKILL.md").decode(),
+                         agy.read("finals-tutor/skills/finals-tutor/SKILL.md").decode(),
+                         dsh.extractfile("package/.agents/skills/finals-tutor/SKILL.md").read().decode()):
+                self.assertIn("考试范围以学生在对话中的明确说法为准", text)
+                self.assertIn("只更新改动的部分", text)
+
+    def assert_module_exports(self, target, replacements):
+        expected = self.modules | replacements
+        with ZipFile(target / "finals-tutor-skill.zip") as codex, \
+             ZipFile(target / "finals-tutor-antigravity.zip") as agy, \
+             tarfile.open(target / "finals-tutor-dsh.tgz") as dsh:
+            for name, content in expected.items():
+                relative = f"finals-tutor/modules/{name}.md"
+                self.assertEqual(codex.read(relative), content)
+                self.assertEqual(agy.read("finals-tutor/skills/" + relative), content)
+                self.assertEqual(dsh.extractfile("package/.agents/skills/" + relative).read(), content)
+
+        chat = (target / "finals-tutor-chat.txt").read_text(encoding="utf-8")
+        with ZipFile(target / "finals-tutor-gemini.zip") as gemini:
+            self.assertEqual(gemini.read("SKILL.md").decode().split("\n---\n", 1)[1], chat)
+        self.assertNotIn("modules/", chat)
+        self.assertNotIn("references/", chat)
+        self.assertNotRegex(chat, r"\]\((?!https?://)[^)\n]*\.md(?:#[^)\n]*)?\)")
+        lines = chat.splitlines()
+        for name, content in expected.items():
+            source = content.decode("utf-8-sig").replace("\r\n", "\n").strip()
+            if source.startswith("# "):
+                heading = source.splitlines()[0]
+                self.assertEqual(lines.count(heading), 1, name)
+                self.assertIn(f"《{heading[2:]}》", chat)
+            if "](" not in source:
+                self.assertEqual(chat.count(source), 1, name)
+            else:
+                # Local links become section references. Unlinked paragraphs stay intact.
+                for paragraph in source.split("\n\n"):
+                    if "](" not in paragraph:
+                        self.assertIn(paragraph, chat, name)
+        return chat
+
+    def test_teaching_modules_can_each_be_replaced_without_changing_other_modules(self):
+        teaching = ("teach", "cs", "method", "modeling", "engineering",
+                    "examples", "practice", "followup", "progress", "quality")
+        self.assertLessEqual({"collect", "analyze", "outline", *teaching}, self.modules.keys())
+        self.assert_module_exports(self.output, {})
+        with TemporaryDirectory() as scratch:
+            for name in teaching:
+                with self.subTest(module=name):
+                    linked = "modeling" if name == "teach" else "teach"
+                    title = self.modules[linked].decode("utf-8-sig").splitlines()[0].removeprefix("# ")
+                    custom = Path(scratch) / f"{name}.md"
+                    custom.write_text(f"# 自定义 {name}\n\n只使用 {name} 的新讲法。\n\n"
+                                      f"参见[{title}](../modules/{linked}.md)。", encoding="utf-8")
+                    target = Path(scratch) / name
+                    build(target, [f"{name}={custom}"])
+                    chat = self.assert_module_exports(target, {name: custom.read_bytes()})
+                    self.assertEqual(chat.count(f"参见《{title}》。"), 1)
+                    old_title, *old_body = self.modules[name].decode("utf-8-sig").splitlines()
+                    self.assertNotIn(old_title, chat.splitlines())
+                    self.assertNotIn(f"《{old_title.removeprefix('# ')}》", chat)
+                    self.assertNotIn("\n".join(old_body).strip(), chat)
+
+    def test_engineering_links_to_replaced_modeling_when_both_are_overridden(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            modeling = root / "modeling.md"
+            modeling.write_text("# 自定义建模\n\n建模步骤。", encoding="utf-8")
+            engineering = root / "engineering.md"
+            engineering.write_text("# 自定义工科\n\n工科参见[自定义建模](../modules/modeling.md)。", encoding="utf-8")
+            target = root / "build"
+            build(target, [f"engineering={engineering}", f"modeling={modeling}"])
+            chat = self.assert_module_exports(target, {"modeling": modeling.read_bytes(),
+                                                       "engineering": engineering.read_bytes()})
+            self.assertEqual(chat.count("工科参见《自定义建模》。"), 1)
+
+    def test_swap_independent_modules_across_all_hosts(self):
+        with TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            custom = root / "我的讲法.md"
+            custom.write_text("用一张流程表展示解法。", encoding="utf-8")
+            other = root / "考点.md"
+            other.write_text("按解题动作汇总。", encoding="utf-8")
+            target = root / "build"
+            build(target, [f"teach={custom}", f"analyze={other}"])
+            replacements = {"teach": custom.read_bytes(), "analyze": other.read_bytes()}
+            chat = self.assert_module_exports(target, replacements)
+            for name in replacements:
+                self.assertNotIn(self.modules[name].decode().splitlines()[0], chat.splitlines())
+            self.assertNotIn((SKILL / "references/worked-example.md").read_text(encoding="utf-8").strip(), chat)
+            for invalid in (["missing=a.md"], [f"teach={custom}", f"teach={other}"]):
+                with self.assertRaises(ValueError):
+                    build(target, invalid)
+                self.assertEqual((target / "finals-tutor-chat.txt").read_text(encoding="utf-8"), chat)
 
     def test_gemini_import_and_plain_chat_have_the_same_standalone_instructions(self):
         with ZipFile(self.output / "finals-tutor-gemini.zip") as archive:
@@ -46,7 +154,7 @@ class DistributionTests(unittest.TestCase):
         self.assertNotIn("scripts/", body)
         for path in (SKILL / "references/bilibili.md", SKILL / "references/ebooks.md", SKILL / "references/figures.md",
                      SKILL / "references/worked-example.md", ROOT / "adapters/gemini/attachments.md"):
-            self.assertIn(path.read_text(encoding="utf-8").strip(), body)
+            self.assertEqual(body.count(path.read_text(encoding="utf-8").strip()), 1, path.name)
 
     def test_antigravity_plugin_discovers_the_packaged_skill_by_default(self):
         with ZipFile(self.output / "finals-tutor-antigravity.zip") as archive:
