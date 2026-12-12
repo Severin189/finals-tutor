@@ -5,6 +5,7 @@ from itertools import permutations
 from math import comb
 from pathlib import Path
 import re
+import xml.etree.ElementTree as ET
 import subprocess
 import sys
 import unittest
@@ -35,9 +36,26 @@ class Examples(unittest.TestCase):
             self.assertEqual(text.count("学生提问"), text.count("试讲回答"))
             self.assertIn("## 怎样核对", text)
             self.assertEqual(text.count("```") % 2, 0)
-            self.assertEqual(text.splitlines().count("$$") % 2, 0)
+            self.assertNotIn("$", text)
+            self.assertNotRegex(text, r"\\(?:frac|varepsilon|gamma|underbrace|xrightarrow)\b")
             for link in re.findall(r"\]\(([^)]+)\)", text):
                 self.assertTrue((ROOT / link).is_file(), link)
+
+    def test_display_equations(self):
+        files = set()
+        for name in CASES:
+            for label, path in re.findall(r"!\[([^\]]+)\]\((equations/[\w-]+\.svg)\)", page(name)):
+                with self.subTest(path=path):
+                    doc = ET.parse(ROOT / path).getroot()
+                    self.assertEqual(doc.findtext("{*}title"), label)
+                    self.assertIsNotNone(doc.find(".//{*}path"))
+                    self.assertIsNone(doc.find(".//{*}script"))
+                    self.assertFalse(any(node.get("data-mml-node") == "merror"
+                                         for node in doc.iter()))
+                    files.add(path)
+        self.assertEqual(len(files), 22)
+        self.assertIn("εₜ", page("ar1-review"))
+        self.assertIn("Xₜ₋₁", page("ar1-review"))
 
     def test_materials(self):
         with ZipFile(ROOT / "ar1/lecture.pptx") as deck:
@@ -81,9 +99,11 @@ class Examples(unittest.TestCase):
 
     def test_roads(self):
         edges = ("AB_1", "AB_2", "AC", "BC", "BD", "CD_1", "CD_2")
-        route = re.findall(r"\\xrightarrow\{([A-D]{2}(?:_[12])?)\}([A-D])", page("roads"))
+        label = re.search(r"!\[([^]]+)\]\(equations/roads-4\.svg\)", page("roads")).group(1)
+        label = label.replace("₁", "_1").replace("₂", "_2")
+        route = re.findall(r"—([A-D]{2}(?:_[12])?)→ ([A-D])", label)
         self.assertCountEqual([edge for edge, end in route], edges)
-        start = re.search(r"([A-D])\\xrightarrow", page("roads")).group(1)
+        start = label[0]
         here = start
         for road, end in route:
             self.assertCountEqual(road[:2], here + end)
