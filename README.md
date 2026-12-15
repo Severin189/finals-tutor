@@ -10,7 +10,7 @@
 
 | 我在用 | 安装方法 |
 | --- | --- |
-| **DeepSeek Harness（DSH）桌面版** | 「插件」→「添加插件」，输入 `dsh-plugin-finals-tutor`。需要指定本版时输入 `dsh-plugin-finals-tutor@0.2.1`，也可以粘贴仓库地址。 |
+| **DeepSeek Harness（DSH）桌面版** | 「插件」→「添加插件」，输入 `dsh-plugin-finals-tutor`。升级到 DSH 0.3 后若旧插件提示不兼容，请安装 `dsh-plugin-finals-tutor@0.2.2` 并启用，再新建对话。 |
 | **Claude Code** | 在 Claude Code 中输入 `/plugin install finals-tutor --marketplace Severin189/finals-tutor`。也可将[通用技能包][skill]解压后的 `finals-tutor` 文件夹放入课程项目的 `.claude/skills/`。两种方式选一种。 |
 | **Claude 网页版或桌面端** | 下载 [Claude 专用 ZIP][claude]，保留压缩包。在 Claude 的「Plugins」→「Add」→「Upload plugin」上传并启用。旧界面见[多平台说明][guide]。 |
 | **Codex** | 用 Codex 打开本仓库，或将[通用技能包][skill]解压后的 `finals-tutor` 文件夹放入课程项目的 `.agents/skills/`。 |
@@ -77,10 +77,10 @@
 
 试讲保留早期测试时的实际回答。当前版本增加了分章目录和稳定编号，各平台的具体措辞可能不同。
 
-[downloads]: https://github.com/Severin189/finals-tutor/releases/tag/v0.2.1
-[skill]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.1/finals-tutor-skill.zip
-[claude]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.1/finals-tutor-claude.zip
-[gemini]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.1/finals-tutor-gemini.zip
-[agy]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.1/finals-tutor-antigravity.zip
-[chat]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.1/finals-tutor-chat.txt
+[downloads]: https://github.com/Severin189/finals-tutor/releases/tag/v0.2.2
+[skill]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.2/finals-tutor-skill.zip
+[claude]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.2/finals-tutor-claude.zip
+[gemini]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.2/finals-tutor-gemini.zip
+[agy]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.2/finals-tutor-antigravity.zip
+[chat]: https://github.com/Severin189/finals-tutor/releases/download/v0.2.2/finals-tutor-chat.txt
 [guide]: https://github.com/Severin189/finals-tutor/blob/main/adapters/使用方式.md

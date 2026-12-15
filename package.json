@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-finals-tutor",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "按章节列出期末考点、题型和复习路线，按编号讲解数学推导、工程建模和算法，带做例题与变式。",
   "keywords": ["dsh-plugin", "期末复习", "finals-tutor"],
   "repository": { "type": "git", "url": "git+https://github.com/Severin189/finals-tutor.git" },
@@ -29,5 +29,5 @@
   "dsh": {
     "bundle": { "patch": "./adapters/deepseek/cordis.patch.yml" }
   },
-  "engines": { "dsh": "^0.2.2-rc.5" }
+  "engines": { "dsh": "^0.2.2-rc.5 || ^0.3.0-rc.1" }
 }

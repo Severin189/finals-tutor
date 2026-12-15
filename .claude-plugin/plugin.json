@@ -1,6 +1,6 @@
 {
   "name": "finals-tutor",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "理工科期末复习。结合课件、试卷和录播梳理考点，讲清推导、建模与算法，再带做例题和变式。",
   "author": { "name": "Severin189" },
   "homepage": "https://github.com/Severin189/finals-tutor",
