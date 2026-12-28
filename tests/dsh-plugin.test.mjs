@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -43,19 +44,38 @@ test("the native plugin registers the canonical skill with its installed resourc
 // Point this at a temporary npm installation of @deepseek-ai/dsh-app-boot
 // and @deepseek-ai/dsh-skill from the same release. No account is needed.
 const runtime = process.env.FINALS_DSH_RUNTIME_DIR;
-test("DSH accepts the installed manifest and composes the bundle without exemptions", { skip: !runtime }, async () => {
+test("DSH accepts only supported runtime series", { skip: !runtime }, async () => {
   const installed = createRequire(join(resolve(runtime), "package.json"));
   const boot = await import(pathToFileURL(installed.resolve("@deepseek-ai/dsh-app-boot")));
   assert.ok(manifest.engines.dsh);
   assert.equal(boot.evaluatePluginCompatibility(manifest), undefined, boot.getDshRuntimeVersion());
-  for (const version of ["0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0"]) {
+  for (const version of [
+    "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.5", "0.3.0",
+    "0.4.0-alpha.1", "0.4.0-alpha.3", "0.4.0-rc.1", "0.4.0", "0.4.1",
+  ]) {
     assert.equal(boot.evaluatePluginCompatibility(manifest, {}, version), undefined, version);
   }
-  for (const version of ["0.2.2-rc.4", "0.3.0-alpha.1", "0.4.0-rc.1", "0.4.0"]) {
+  for (const version of ["0.2.2-rc.4", "0.3.0-alpha.1", "0.4.0-alpha.0", "0.5.0-alpha.1", "0.5.0"]) {
     assert.ok(boot.evaluatePluginCompatibility(manifest, {}, version), version);
   }
-  const patches = boot.loadOverlayPatches("dsh", join(bundle, manifest.dsh.bundle.patch));
-  const entries = boot.composeEntries([patches], assert.fail);
+});
+
+test("DSH loads the enabled bundle in a clean profile without exemptions", { skip: !runtime }, async (t) => {
+  const anchor = join(resolve(runtime), "package.json");
+  const boot = await import(pathToFileURL(createRequire(anchor).resolve("@deepseek-ai/dsh-app-boot")));
+  // Reading the patch directly would hide plugins skipped by the profile loader.
+  const dir = await mkdtemp(join(tmpdir(), "finals-tutor-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "node_modules"));
+  await symlink(bundle, join(dir, "node_modules", manifest.name), "junction");
+  await writeFile(join(dir, "package.json"), JSON.stringify({
+    private: true,
+    dependencies: { [manifest.name]: manifest.version },
+    dsh: { profile: { bundles: [manifest.name] } },
+  }));
+  const profile = boot.loadProfileDirectory("dsh", dir, anchor);
+  assert.deepEqual(profile.skippedBundles, []);
+  const entries = boot.composeEntries(profile.layers.map(layer => layer.patches), assert.fail);
   assert.equal(entries.length, 1);
   assert.equal(entries[0].name, manifest.name);
   assert.equal(entries[0].id, plugin.name);
@@ -65,15 +85,20 @@ test("DSH accepts the installed manifest and composes the bundle without exempti
 test("Cordis can list, load, unload and reenable the installed skill", { skip: !runtime }, async () => {
   const installed = createRequire(join(resolve(runtime), "package.json"));
   const { Context } = await import(pathToFileURL(installed.resolve("@deepseek-ai/cordis")));
-  const { SkillRegistry } = await import(pathToFileURL(installed.resolve("@deepseek-ai/dsh-skill")));
+  const { SkillRegistry, isModelInvocable, isUserInvocable, renderSkillContent } =
+    await import(pathToFileURL(installed.resolve("@deepseek-ai/dsh-skill")));
   const ctx = new Context();
   try {
     await ctx.plugin(SkillRegistry);
     for (let pass = 0; pass < 2; pass++) {
       const fiber = ctx.plugin(plugin);
       await fiber;
-      assert.equal((await ctx.skills.list()).filter((skill) => skill.name === "finals-tutor").length, 1);
-      await verifySkill(await ctx.skills.get("finals-tutor"));
+      const matches = (await ctx.skills.list()).filter((skill) => skill.name === "finals-tutor");
+      assert.equal(matches.length, 1);
+      assert.ok(isModelInvocable(matches[0]) && isUserInvocable(matches[0]));
+      const skill = await ctx.skills.get("finals-tutor");
+      await verifySkill(skill);
+      assert.ok(renderSkillContent(skill).includes("modules/outline.md"));
       await fiber.dispose();
       assert.equal(await ctx.skills.get("finals-tutor"), undefined);
     }
